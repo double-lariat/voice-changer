@@ -283,6 +283,8 @@ class RVCProxy:
         except ImportError:
             self._status = "❌ rvc_engine.py が見つかりません"
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             self._status = f"❌ {e}"
         self._ready = False
         return False

@@ -173,18 +173,18 @@ class RVCDecoder(nn.Module):
         に対応します。
         """
         try:
-            # RVC v2 は 768 次元、v1 は 256 次元
-            emb_channels = 768 if self.version == "v2" else 256
-            # 設定リストが存在する場合から読み取り
+            from rvc_arch import SynthesizerTrnMs256NSFsid, SynthesizerTrnMs768NSFsid
             config = ckpt.get("config", [])
-            if len(config) >= 8:
-                emb_channels = config[5]
-
-            from rvc_arch import SynthesizerTrnMs  # 外部モジュール (後述)
-            net = SynthesizerTrnMs(emb_channels=emb_channels)
+            
+            if self.version == "v2":
+                net = SynthesizerTrnMs768NSFsid(*config, is_half=False)
+            else:
+                net = SynthesizerTrnMs256NSFsid(*config, is_half=False)
+                
             net.load_state_dict(state, strict=False)
             return net.eval().to(self.device)
-        except ImportError:
+        except ImportError as e:
+            print(f"[RVCアーキテクチャエラー] {e}")
             # rvc_arch.py が存在しない場合は軽量モードで動作
             return None
 
@@ -205,7 +205,17 @@ class RVCDecoder(nn.Module):
                 "RVC 公式リポジトリの infer/lib/infer_pack/models.py を\n"
                 "rvc_arch.py という名前で voice_changer/ フォルダに置いてください。"
             )
-        return self._net(features, f0, f0_coarse)
+        
+        # 特徴量の長さを計算
+        lengths = torch.LongTensor([features.size(1)]).to(self.device)
+        sid = torch.LongTensor([0]).to(self.device)
+        
+        # nsff0(f0) の配列の次元を (batch, time) から (batch, time, 1) に変換
+        f0 = f0.unsqueeze(-1)
+        
+        # 推論用メソッド(infer)を呼び出す
+        # phone: features, phone_lengths: lengths, pitch: f0_coarse, nsff0: f0_adjusted, sid: 0
+        return self._net.infer(features, lengths, f0_coarse, f0, sid)[0]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -312,6 +322,11 @@ class RVCEngine:
           4. RVC デコーダーで音声を生成
           5. 出力を 44100Hz にリサンプル
         """
+        # ── ⓪ ノイズゲート (無音時の異音ループ・負荷処理の防止) ───────────
+        rms = float(np.sqrt(np.mean(audio ** 2)))
+        if rms < 0.003:  # 音量が一定以下の場合は推論をスキップして無音を出力
+            return np.zeros_like(audio)
+
         # ── ① リサンプル (44100 → 16000) ──────────────────────────────────
         t_in = torch.from_numpy(audio).unsqueeze(0).to(self.device)
         t_16k = self._resamp_in(t_in).squeeze(0).cpu().numpy()
